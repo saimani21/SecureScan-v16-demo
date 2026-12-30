@@ -1,0 +1,134 @@
+# Inert example. Publish only to an approved, dedicated demo repository.
+name: SecureScan hosted security gate
+
+on:
+  push:
+    branches: [securescan-demo]
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Controlled acceptance case
+        type: choice
+        default: gate
+        options: [gate, missing-baseline]
+
+permissions: {}
+
+jobs:
+  gate:
+    name: SecureScan enforcement
+    if: github.ref == 'refs/heads/securescan-demo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      sarif_ready: ${{ steps.retain-sarif.outcome == 'success' }}
+    env:
+      SCENARIO: ${{ inputs.scenario || 'gate' }}
+      ENGINE_SHA: ${{ vars.SECURESCAN_SOURCE_SHA }}
+      BASELINE_SHA: ${{ vars.SECURESCAN_BASELINE_SHA }}
+      CANDIDATE_SHA: ${{ github.sha }}
+      TOOLCHAIN_URL: ${{ vars.SECURESCAN_TOOLCHAIN_URL }}
+      TOOLCHAIN_SHA256: ${{ vars.SECURESCAN_TOOLCHAIN_SHA256 }}
+      SECURESCAN_HOSTED_ROOT: ${{ runner.temp }}/securescan-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Require reviewed inputs
+        shell: bash
+        env:
+          ENGINE_REPOSITORY: ${{ vars.SECURESCAN_SOURCE_REPOSITORY }}
+        run: |
+          set -euo pipefail
+          [[ "$ENGINE_REPOSITORY" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]
+          [[ "$ENGINE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$BASELINE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$TOOLCHAIN_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$TOOLCHAIN_URL" == https://* ]]
+      - name: Check out reviewed SecureScan
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ vars.SECURESCAN_SOURCE_REPOSITORY }}
+          ref: ${{ vars.SECURESCAN_SOURCE_SHA }}
+          path: engine
+          persist-credentials: false
+      - name: Check out the reviewed baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ vars.SECURESCAN_BASELINE_SHA }}
+          path: baseline
+          persist-credentials: false
+      - name: Check out the candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Run the authoritative gate
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash engine/examples/github-actions/run-hosted-gate.sh engine baseline candidate
+      - name: Retain reviewed evidence
+        if: steps.gate.outputs.evidence == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: securescan-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SECURESCAN_HOSTED_ROOT }}/evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain SARIF for the uploader
+        id: retain-sarif
+        if: steps.gate.outputs.sarif == 'true' && vars.SECURESCAN_SARIF_ENABLED == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: securescan-sarif-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SECURESCAN_HOSTED_ROOT }}/evidence/results.sarif
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve SecureScan decision
+        if: always()
+        shell: bash
+        env:
+          GATE_EXIT: ${{ steps.gate.outputs.exit_code }}
+        run: |
+          case "$GATE_EXIT" in
+            0|1|2) exit "$GATE_EXIT" ;;
+            *) exit 2 ;;
+          esac
+
+  upload-sarif:
+    name: SecureScan SARIF ingestion
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.sarif_ready == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Restore matching candidate locations
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download only validated SARIF
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: securescan-sarif-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/securescan-upload
+      - name: Upload and wait for GitHub processing
+        id: upload
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: ${{ runner.temp }}/securescan-upload/results.sarif
+          category: securescan-demo
+          wait-for-processing: true
+      - name: Record SARIF ID
+        shell: bash
+        env:
+          SARIF_ID: ${{ steps.upload.outputs.sarif-id }}
+        run: |
+          test -n "$SARIF_ID"
+          printf 'GitHub SARIF ID: `%s`\n' "$SARIF_ID" >> "$GITHUB_STEP_SUMMARY"
