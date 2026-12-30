@@ -29,7 +29,6 @@ jobs:
       ENGINE_SHA: ${{ vars.SECURESCAN_SOURCE_SHA }}
       BASELINE_SHA: ${{ vars.SECURESCAN_BASELINE_SHA }}
       CANDIDATE_SHA: ${{ github.sha }}
-      SECURESCAN_HOSTED_ROOT: ${{ runner.temp }}/securescan-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Require reviewed inputs
         shell: bash
@@ -62,6 +61,8 @@ jobs:
           persist-credentials: false
       - name: Run the authoritative gate
         id: gate
+        env:
+          SECURESCAN_HOSTED_ROOT: ${{ runner.temp }}/securescan-${{ github.run_id }}-${{ github.run_attempt }}
         shell: bash
         run: |
           set -euo pipefail
@@ -71,7 +72,7 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: securescan-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.SECURESCAN_HOSTED_ROOT }}/evidence/
+          path: ${{ runner.temp }}/securescan-${{ github.run_id }}-${{ github.run_attempt }}/evidence/
           if-no-files-found: error
           retention-days: 7
       - name: Retain SARIF for the uploader
@@ -80,7 +81,7 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: securescan-sarif-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.SECURESCAN_HOSTED_ROOT }}/evidence/results.sarif
+          path: ${{ runner.temp }}/securescan-${{ github.run_id }}-${{ github.run_attempt }}/evidence/results.sarif
           if-no-files-found: error
           retention-days: 7
       - name: Preserve SecureScan decision
