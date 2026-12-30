@@ -29,8 +29,6 @@ jobs:
       ENGINE_SHA: ${{ vars.SECURESCAN_SOURCE_SHA }}
       BASELINE_SHA: ${{ vars.SECURESCAN_BASELINE_SHA }}
       CANDIDATE_SHA: ${{ github.sha }}
-      TOOLCHAIN_URL: ${{ vars.SECURESCAN_TOOLCHAIN_URL }}
-      TOOLCHAIN_SHA256: ${{ vars.SECURESCAN_TOOLCHAIN_SHA256 }}
       SECURESCAN_HOSTED_ROOT: ${{ runner.temp }}/securescan-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Require reviewed inputs
@@ -42,14 +40,13 @@ jobs:
           [[ "$ENGINE_REPOSITORY" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]
           [[ "$ENGINE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$BASELINE_SHA" =~ ^[a-f0-9]{40}$ ]]
-          [[ "$TOOLCHAIN_SHA256" =~ ^[a-f0-9]{64}$ ]]
-          [[ "$TOOLCHAIN_URL" == https://* ]]
       - name: Check out reviewed SecureScan
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ vars.SECURESCAN_SOURCE_REPOSITORY }}
           ref: ${{ vars.SECURESCAN_SOURCE_SHA }}
           path: engine
+          fetch-depth: 0
           persist-credentials: false
       - name: Check out the reviewed baseline
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
