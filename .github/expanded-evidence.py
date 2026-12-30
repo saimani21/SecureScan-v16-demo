@@ -28,9 +28,13 @@ PROOF_DOMAIN = b"securescan-policy-decision-proof-v1\0"
 _SHA256 = re.compile("[0-9a-f]{64}")
 
 
+class EvidenceError(ValueError):
+    """Only fixed, collector-owned diagnostic messages may reach the log."""
+
+
 def require(condition: bool, message: str) -> None:
     if not condition:
-        raise ValueError(message)
+        raise EvidenceError(message)
 
 
 def canonical_json(data: object) -> bytes:
@@ -70,23 +74,48 @@ def demo_sarif(document: dict) -> tuple[dict, list[str]]:
     results = []
     fingerprints = []
     seen = set()
+    seen_fingerprints = set()
     for result in run["results"]:
         rule = result["ruleId"]
-        require(
-            rule in EXPECTED and rule not in seen and declared.count(rule) == 1
-            and result["message"] == {"text": MESSAGE}
-            and result["level"] == EXPECTED[rule],
-            "unexpected fixture finding",
-        )
+        require(rule not in seen and declared.count(rule) == 1, "duplicate or undeclared rule")
+        seen.add(rule)
         fingerprint = result["partialFingerprints"]["securescanFindingId/v1"]
+        properties = result["properties"]
         require(
             bool(_SHA256.fullmatch(fingerprint))
-            and fingerprint not in fingerprints
-            and result["properties"]["securescanFindingId"] == fingerprint,
+            and fingerprint not in seen_fingerprints
+            and properties["securescanFindingId"] == fingerprint,
             "invalid fixture fingerprint",
         )
+        seen_fingerprints.add(fingerprint)
         (location,) = result["locations"]
         physical = location["physicalLocation"]
+        # The baseline and candidate contain the same pinned dispatch workflow.
+        # Validate its single Checkov result before projecting only app.py to SARIF.
+        if rule == "checkov:CKV_GHA_7":
+            require(
+                result["level"] == "none"
+                and result["message"] == {"text": (
+                    "The build output cannot be affected by user parameters other than the "
+                    "build entry point and the top-level source location. GitHub Actions "
+                    "workflow_dispatch inputs MUST be empty."
+                )}
+                and properties["securescanAuthority"] == "checkov"
+                and properties["securescanPriority"] == "UNRANKED"
+                and properties["securescanCheckovFramework"] == "github_actions"
+                and properties["securescanCheckovResource"] == "on(SecureScan hosted security gate)"
+                and physical == {
+                    "artifactLocation": {"uri": ".github/workflows/securescan.yml"},
+                    "region": {"startLine": 9, "endLine": 16},
+                },
+                "unexpected baseline workflow finding",
+            )
+            continue
+        require(rule in EXPECTED, "unexpected rule outside the reviewed fixture")
+        require(
+            result["message"] == {"text": MESSAGE} and result["level"] == EXPECTED[rule],
+            "unexpected source finding message or level",
+        )
         require(physical["artifactLocation"] == {"uri": "app.py"}, "unexpected fixture path")
         region = physical["region"]
         require(
@@ -96,7 +125,6 @@ def demo_sarif(document: dict) -> tuple[dict, list[str]]:
             "invalid fixture location",
         )
         fingerprints.append(fingerprint)
-        seen.add(rule)
         results.append(
             {
                 "ruleId": rule,
@@ -123,7 +151,7 @@ def demo_sarif(document: dict) -> tuple[dict, list[str]]:
                         "name": "SecureScan",
                         "rules": [
                             {"id": rule, "shortDescription": {"text": MESSAGE}}
-                            for rule in sorted(seen)
+                            for rule in sorted(seen.intersection(EXPECTED))
                         ],
                     }
                 },
@@ -180,7 +208,7 @@ def collect(args: argparse.Namespace) -> None:
         record.update(decision="ERROR", code="CI_BASELINE_REQUIRED")
     else:
         expected = {0: "PASS", 1: "FAIL"}.get(args.exit)
-        require(expected is not None, "unexpected CI execution error")
+        require(expected is not None, "SecureScan CI returned an execution error before SARIF validation")
         result = read_json(decision / "ci-result.json")
         proof = read_json(decision / "decision-proof.json")
         promotion = read_json(Path("promotion.json"))
@@ -219,10 +247,10 @@ def collect(args: argparse.Namespace) -> None:
             for item in uploaded if item["level"] == "error"
         }
         require(
-            (args.exit == 1 and len(fingerprints) == len(EXPECTED) and violations == errors)
-            or (args.exit == 0 and not fingerprints and not violations),
-            "the gate decision does not match the controlled fixture",
+            len(fingerprints) == (len(EXPECTED) if args.exit == 1 else 0),
+            "unexpected source finding count for gate decision",
         )
+        require(violations == errors, "policy violations do not match source error fingerprints")
         record.update(
             decision=expected,
             baseline_revision=1,
@@ -307,8 +335,10 @@ def main() -> None:
             set_demo_policy(args.project, args.lineage)
         else:
             collect(args)
+    except EvidenceError as exc:
+        parser.exit(2, f"Hosted evidence verification failed: {exc}\n")
     except (KeyError, OSError, TypeError, ValueError):
-        parser.exit(2, "Hosted evidence verification failed. Inspect the isolated run setup.\n")
+        parser.exit(2, "Hosted evidence verification failed: missing or malformed evidence.\n")
 
 
 if __name__ == "__main__":

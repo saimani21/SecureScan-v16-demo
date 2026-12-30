@@ -64,7 +64,9 @@ jobs:
           test ! -L "$validator"
           sha256sum -c <<EOF
           cc231263daee07196f38c24752cde3c7bde09d6c031a310abc74f14957427392  $scripts/run-hosted-gate.sh
-          ba0c6fc13956f4b8cfcf3417d1d301fbe2a56c9d3bf77bdd244bcb05a60e38bc  $validator
+          bdb0549ea6c4a9759f28e4c11e7cb7cf80a3e262612f56c92fa62a9c0f9a77ef  $validator
+          dd1467b5a9b84d28c126754d1a4f9cb070e286737159d70c7b49ecf16c4ebafd  baseline/.github/workflows/securescan.yml
+          dd1467b5a9b84d28c126754d1a4f9cb070e286737159d70c7b49ecf16c4ebafd  candidate/.github/workflows/securescan.yml
           EOF
           export EXPANDED_VALIDATOR="$validator"
           script="$(mktemp)"
